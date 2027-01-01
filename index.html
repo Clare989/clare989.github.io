@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XML 翻譯模式</title>
+<style>
+:root{--bg:#fafaf8;--fg:#1f1f1c;--mut:#6b6b64;--card:#fff;--line:#e2e2dc;--acc:#2563eb;--warn:#b45309;--mark:#fde68a;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161614;--fg:#ecece6;--mut:#a0a09a;--card:#222220;--line:#383835;--acc:#6ea0ff;--warn:#f0b35a;--mark:#5b4a12;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#161614;--fg:#ecece6;--mut:#a0a09a;--card:#222220;--line:#383835;--acc:#6ea0ff;--warn:#f0b35a;--mark:#5b4a12;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:10}
+main{max-width:720px;margin:0 auto;padding:12px}
+h1{font-size:20px;margin:8px 0}
+h2{font-size:13px;color:var(--mut);margin:20px 0 6px;font-weight:600}
+button,textarea,input[type=search]{font:inherit;color:var(--fg)}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--line);padding:4px 10px;font-size:13px}
+textarea,input[type=search]{width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:11;background:var(--bg);padding:8px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bar input[type=search]{flex:1;min-width:140px}
+.row{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+.key{font:12px ui-monospace,monospace;color:var(--mut);word-break:break-all}
+.orig{margin:4px 0 6px;white-space:pre-wrap}
+mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 2px}
+.warn{color:var(--warn);font-size:13px;margin-top:4px}
+.acts{display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
+#out{height:240px;font:13px ui-monospace,monospace}
+label{font-size:14px;color:var(--mut)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>XML 翻譯模式</h1>
+<div class="box">
+  <input type="file" id="file" accept=".xml,text/xml,text/plain">
+  <p style="margin:10px 0 4px;color:var(--mut);font-size:14px">或直接貼上 XML 內容：</p>
+  <textarea id="paste" rows="3" placeholder="&lt;resources&gt;…"></textarea>
+  <p style="margin:8px 0 0"><button id="loadPaste">載入貼上的內容</button></p>
+  <p id="msg" class="warn"></p>
+</div>
+<div id="app" hidden>
+  <div class="bar">
+    <input type="search" id="q" placeholder="搜尋名稱或文字">
+    <label><input type="checkbox" id="todo"> 只看未翻譯</label>
+    <span id="prog" style="font-size:14px"></span>
+  </div>
+  <div id="list"></div>
+  <p><button id="gen">產生 XML</button></p>
+  <div id="outBox" hidden>
+    <textarea id="out" readonly></textarea>
+    <p><button id="copy">複製全部</button> <span id="copied" style="color:var(--mut)"></span></p>
+  </div>
+</div>
+</main>
+<script>
+var doc, rows = [];
+var PH = /%(?:\d+\$)?[a-zA-Z]|\{\w*\}/g;
+var $ = function (s) { return document.querySelector(s); };
+function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function phKey(t) { return (t.match(PH) || []).sort().join("|"); }
+
+function load(text) {
+  var d = new DOMParser().parseFromString(text, "application/xml");
+  if (d.querySelector("parsererror")) { $("#msg").textContent = "XML 解析失敗，請檢查檔案格式。"; return; }
+  doc = d; rows = []; $("#list").innerHTML = "";
+  var skipped = walk(d.documentElement);
+  $("#msg").textContent = skipped ? "已略過 " + skipped + " 項含標籤或標記為不翻譯的內容，輸出時保持原樣。" : "";
+  $("#app").hidden = false; $("#outBox").hidden = true;
+  update();
+}
+
+function walk(root) {
+  var skipped = 0, list = $("#list");
+  Array.prototype.forEach.call(root.childNodes, function (n) {
+    if (n.nodeType === 8) {
+      var h = document.createElement("h2"); h.textContent = n.nodeValue.trim(); list.append(h);
+    } else if (n.nodeType === 1) {
+      var name = n.getAttribute("name");
+      if (n.tagName === "string") { if (!add(n, name)) skipped++; }
+      else if (n.tagName === "plurals" || n.tagName === "string-array") {
+        var i = 0;
+        Array.prototype.forEach.call(n.children, function (it) {
+          if (it.tagName !== "item") return;
+          var label = n.tagName === "plurals" ? name + " · " + it.getAttribute("quantity") : name + " [" + (i++) + "]";
+          if (!add(it, label)) skipped++;
+        });
+      }
+    }
+  });
+  return skipped;
+}
+
+function add(el, label) {
+  if (el.getAttribute("translatable") === "false" || el.children.length) return false;
+  if (el.parentNode.getAttribute && el.parentNode.getAttribute("translatable") === "false") return false;
+  var orig = el.textContent;
+  var div = document.createElement("div"); div.className = "row";
+  div.innerHTML = '<div class="key"></div><div class="orig"></div><textarea rows="2" placeholder="輸入譯文（留空則保留原文）"></textarea><div class="warn" hidden>佔位符與原文不一致，請確認。</div><div class="acts"><span></span><button class="ghost">帶入原文</button></div>';
+  div.querySelector(".key").textContent = label;
+  div.querySelector(".orig").innerHTML = esc(orig).replace(PH, function (m) { return "<mark>" + m + "</mark>"; });
+  var ta = div.querySelector("textarea"), warn = div.querySelector(".warn");
+  var r = { el: el, orig: orig, ta: ta, div: div, label: label };
+  function check() {
+    var v = ta.value.trim();
+    warn.hidden = !v || phKey(orig) === phKey(ta.value);
+    update();
+  }
+  ta.addEventListener("input", check);
+  div.querySelector("button").addEventListener("click", function () { ta.value = orig; check(); });
+  rows.push(r); $("#list").append(div);
+  return true;
+}
+
+function update() {
+  var done = rows.filter(function (r) { return r.ta.value.trim(); }).length;
+  $("#prog").textContent = done + " / " + rows.length;
+  var q = $("#q").value.trim().toLowerCase(), todo = $("#todo").checked;
+  rows.forEach(function (r) {
+    var hit = !q || (r.label + r.orig + r.ta.value).toLowerCase().indexOf(q) > -1;
+    r.div.hidden = !hit || (todo && r.ta.value.trim() !== "");
+  });
+}
+
+function build() {
+  rows.forEach(function (r) { r.el.textContent = r.ta.value.trim() ? r.ta.value : r.orig; });
+  return '<?xml version="1.0" encoding="utf-8"?>\n' + new XMLSerializer().serializeToString(doc.documentElement) + "\n";
+}
+
+$("#file").addEventListener("change", function (e) {
+  var f = e.target.files[0]; if (!f) return;
+  var rd = new FileReader(); rd.onload = function () { load(rd.result); }; rd.readAsText(f, "utf-8");
+});
+$("#loadPaste").addEventListener("click", function () { if ($("#paste").value.trim()) load($("#paste").value); });
+$("#q").addEventListener("input", update);
+$("#todo").addEventListener("change", update);
+$("#gen").addEventListener("click", function () {
+  $("#out").value = build(); $("#outBox").hidden = false; $("#out").scrollIntoView({ behavior: "smooth" });
+});
+$("#copy").addEventListener("click", function () {
+  var t = $("#out"), ok = function () { $("#copied").textContent = "已複製"; };
+  try { navigator.clipboard.writeText(t.value).then(ok, fallback); } catch (e) { fallback(); }
+  function fallback() { t.select(); try { document.execCommand("copy"); ok(); } catch (e) { $("#copied").textContent = "請長按文字手動全選複製"; } }
+});
+</script>
+</body>
+</html>
